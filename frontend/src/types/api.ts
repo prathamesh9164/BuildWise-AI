@@ -34,6 +34,16 @@ export interface PolicyHealthResponse {
   points_count: number | null;
 }
 
+export interface DashboardSummaryResponse {
+  total_procurement_requests: number;
+  total_quotations: number;
+  total_vendors: number;
+  vendor_evaluations_count: number;
+  pending_manual_reviews: number;
+  total_procurement_decisions: number;
+  active_policies: number;
+}
+
 export interface RequestedMaterialItem {
   material_name: string;
   quantity: string | number | null;

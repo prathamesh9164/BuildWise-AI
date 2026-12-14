@@ -18,7 +18,12 @@ export function useSystemHealth() {
     queryFn: apiClient.getPolicyHealth,
     retry: false,
   });
-  return { dbHealth, llmHealth, policyHealth };
+  const dashboardSummary = useQuery({
+    queryKey: ["dashboard", "summary"],
+    queryFn: apiClient.getDashboardSummary,
+    retry: false,
+  });
+  return { dbHealth, llmHealth, policyHealth, dashboardSummary };
 }
 
 export function useAnalyzeProcurement() {

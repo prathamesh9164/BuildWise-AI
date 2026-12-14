@@ -5,9 +5,10 @@ import { useSystemHealth } from "../hooks/useProcurement";
 import { loadAnalysisHistory, loadStagedDocuments } from "../services/sessionStorage";
 
 export function DashboardPage() {
-  const { dbHealth, llmHealth, policyHealth } = useSystemHealth();
+  const { dbHealth, llmHealth, policyHealth, dashboardSummary } = useSystemHealth();
   const analyses = loadAnalysisHistory();
   const stagedDocs = loadStagedDocuments();
+  const summary = dashboardSummary.data;
 
   const backendUnavailable =
     dbHealth.isError && llmHealth.isError && policyHealth.isError;
@@ -113,15 +114,41 @@ export function DashboardPage() {
 
         <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
-            <p className="text-xs text-slate-500">Session Analyses Run</p>
+            <p className="text-xs text-slate-500">Total Procurement Requests</p>
             <p className="mt-1 text-2xl font-bold text-slate-900">
-              {analyses.length}
+              {dashboardSummary.isLoading
+                ? "..."
+                : summary?.total_procurement_requests ?? "Unavailable"}
             </p>
           </div>
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
-            <p className="text-xs text-slate-500">Session Staged Quotations</p>
+            <p className="text-xs text-slate-500">Total Quotations</p>
             <p className="mt-1 text-2xl font-bold text-slate-900">
-              {stagedDocs.length}
+              {dashboardSummary.isLoading
+                ? "..."
+                : summary?.total_quotations ?? "Unavailable"}
+            </p>
+          </div>
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
+            <p className="text-xs text-slate-500">Vendors Evaluated (Snapshots)</p>
+            <p className="mt-1 text-2xl font-bold text-slate-900">
+              {dashboardSummary.isLoading
+                ? "..."
+                : summary?.vendor_evaluations_count ?? "Unavailable"}
+            </p>
+          </div>
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
+            <p className="text-xs text-slate-500">Pending Manual Reviews</p>
+            <p className="mt-1 text-2xl font-bold text-slate-900">
+              {dashboardSummary.isLoading
+                ? "..."
+                : summary?.pending_manual_reviews ?? "Unavailable"}
+            </p>
+          </div>
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
+            <p className="text-xs text-slate-500">Session Analyses / Staged Docs</p>
+            <p className="mt-1 text-2xl font-bold text-slate-900">
+              {analyses.length} / {stagedDocs.length}
             </p>
           </div>
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
@@ -130,21 +157,6 @@ export function DashboardPage() {
               {policyHealth.data?.points_count ?? "Unavailable"}
             </p>
           </div>
-          {[
-            "Total Procurement Requests",
-            "Total Quotations",
-            "Pending Manual Reviews",
-          ].map((label) => (
-            <div
-              key={label}
-              className="rounded-lg border border-dashed border-slate-300 bg-white p-4"
-            >
-              <p className="text-xs text-slate-500">{label}</p>
-              <p className="mt-1 text-sm font-medium text-slate-400">
-                Aggregate endpoint not configured
-              </p>
-            </div>
-          ))}
         </div>
       </section>
 

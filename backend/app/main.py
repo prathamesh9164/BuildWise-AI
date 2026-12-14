@@ -4,6 +4,7 @@ from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.api.dashboard import router as dashboard_router
 from app.api.policies import router as policies_router
 from app.api.procurement import router as procurement_router
 from app.api.quotation_documents import router as quotation_documents_router
@@ -28,6 +29,7 @@ app.include_router(quotation_documents_router)
 app.include_router(tools_router)
 app.include_router(policies_router)
 app.include_router(procurement_router)
+app.include_router(dashboard_router)
 
 
 @app.get("/health", tags=["health"])

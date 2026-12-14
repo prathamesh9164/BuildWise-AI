@@ -90,6 +90,11 @@ export const apiClient = {
   getPolicyHealth: () =>
     requestJson<PolicyHealthResponse>("/api/v1/policies/health"),
 
+  getDashboardSummary: () =>
+    requestJson<import("../types/api").DashboardSummaryResponse>(
+      "/api/v1/dashboard/summary"
+    ),
+
   analyzeProcurement: (payload: ProcurementAnalyzeRequest) =>
     requestJson<ProcurementWorkflowResponse>("/api/v1/procurement/analyze", {
       method: "POST",
