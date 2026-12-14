@@ -1,0 +1,46 @@
+{
+  "passed": true,
+  "counts": {
+    "users": 12,
+    "vendors": 30,
+    "vendor_documents": 56,
+    "material_categories": 10,
+    "materials": 30,
+    "projects": 10,
+    "procurement_requests": 100,
+    "procurement_request_items": 339,
+    "quotations": 300,
+    "quotation_items": 981,
+    "purchase_orders": 50,
+    "purchase_order_items": 170,
+    "deliveries": 50,
+    "delivery_items": 170,
+    "quality_inspections": 50,
+    "material_price_history": 1000,
+    "vendor_performance_snapshots": 30,
+    "procurement_policies": 10,
+    "policy_chunks": 31
+  },
+  "scenarios": {
+    "expired_quotation": 38,
+    "incomplete_quotation": 36,
+    "partial_quantity": 34,
+    "missing_specifications": 38,
+    "specification_mismatch": 30,
+    "exceeds_budget": 43,
+    "expired_vendor_documents": 5,
+    "failed_quality_inspections": 13,
+    "delayed_deliveries": 18
+  },
+  "checks": {
+    "expected_record_counts": true,
+    "quotation_to_request_integrity": true,
+    "po_to_quotation_vendor_integrity": true,
+    "delivery_to_po_integrity": true,
+    "non_negative_financials": true,
+    "valid_quantities": true,
+    "valid_date_sequences": true,
+    "challenging_scenarios_present": true
+  },
+  "errors": []
+}
