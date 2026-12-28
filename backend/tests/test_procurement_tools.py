@@ -12,6 +12,7 @@ from pydantic import ValidationError
 import pytest
 from sqlalchemy.orm import Session
 
+from app.auth.rbac import get_current_user
 from app.database.session import get_db
 from app.main import app
 from app.models import (
@@ -62,10 +63,20 @@ from app.tools.schemas import (
 @pytest.fixture()
 def api_client(db_session: Session) -> Generator[TestClient, None, None]:
     """FastAPI TestClient wired to the transaction-isolated db_session."""
+    test_user = User(
+        email=f"tools.api.{uuid.uuid4().hex[:6]}@buildwise-synthetic.local",
+        full_name="Tools API User",
+        role="procurement_manager",
+        is_active=True,
+    )
+    db_session.add(test_user)
+    db_session.flush()
+
     def _override_get_db() -> Generator[Session, None, None]:
         yield db_session
 
     app.dependency_overrides[get_db] = _override_get_db
+    app.dependency_overrides[get_current_user] = lambda: test_user
     try:
         yield TestClient(app)
     finally:

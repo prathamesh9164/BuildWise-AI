@@ -3,11 +3,34 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
+import { AuthProvider } from "../context/AuthContext";
 import { AppRoutes } from "../routes/AppRoutes";
 import { apiClient, ApiClientError } from "../services/apiClient";
-import type { ProcurementWorkflowResponse } from "../types/api";
+import type { AuthUser, ProcurementWorkflowResponse } from "../types/api";
 
-function renderApp(initialRoute = "/") {
+const TEST_USER: AuthUser = {
+  id: 1,
+  email: "manager@buildwise-synthetic.local",
+  full_name: "Test Manager",
+  role: "procurement_manager",
+  department: "Procurement",
+  is_active: true,
+  last_login_at: null,
+  permissions: [
+    "policies:read",
+    "procurement:analyze",
+    "procurement:read_all",
+    "procurement:read_own",
+    "procurement:create_request",
+    "quotations:upload_own",
+    "quotations:read_all",
+    "quotations:read_own",
+    "dashboard:read",
+    "tools:read",
+  ],
+};
+
+function renderApp(initialRoute = "/", user: AuthUser | null = TEST_USER) {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
@@ -16,9 +39,11 @@ function renderApp(initialRoute = "/") {
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[initialRoute]}>
-        <AppRoutes />
-      </MemoryRouter>
+      <AuthProvider initialUser={user} skipInitialRefresh>
+        <MemoryRouter initialEntries={[initialRoute]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </AuthProvider>
     </QueryClientProvider>
   );
 }
@@ -203,6 +228,15 @@ describe("BuildWise AI Frontend", () => {
       collection_exists: true,
       collection_name: "procurement_policies",
       points_count: 21,
+    });
+    vi.spyOn(apiClient, "getDashboardSummary").mockResolvedValue({
+      total_procurement_requests: 100,
+      total_quotations: 300,
+      total_vendors: 30,
+      vendor_evaluations_count: 30,
+      pending_manual_reviews: 0,
+      total_procurement_decisions: 0,
+      active_policies: 10,
     });
 
     const user = userEvent.setup();
@@ -438,5 +472,49 @@ describe("BuildWise AI Frontend", () => {
       await screen.findByText(/NO_SUITABLE_VENDOR — No Eligible Quotation Found/i)
     ).toBeInTheDocument();
     expect(screen.getByText("Ineligible Vendor")).toBeInTheDocument();
+  });
+
+  it("redirects unauthenticated users to login and signs in cleanly", async () => {
+    vi.spyOn(apiClient, "login").mockResolvedValue({
+      access_token: "tok-123",
+      token_type: "bearer",
+      expires_in: 900,
+      csrf_token: "csrf-123",
+      user: TEST_USER,
+    });
+    vi.spyOn(apiClient, "getHealth").mockResolvedValue({ status: "ok", database: "connected" });
+    vi.spyOn(apiClient, "getLLMHealth").mockResolvedValue({
+      status: "ok",
+      provider: "groq",
+      model: "llama-3.3-70b-versatile",
+      model_supported: true,
+      api_key_configured: false,
+    });
+    vi.spyOn(apiClient, "getPolicyHealth").mockResolvedValue({
+      status: "ok",
+      qdrant_connected: true,
+      collection_exists: true,
+      collection_name: "procurement_policies",
+      points_count: 21,
+    });
+    vi.spyOn(apiClient, "getDashboardSummary").mockResolvedValue({
+      total_procurement_requests: 100,
+      total_quotations: 300,
+      total_vendors: 30,
+      vendor_evaluations_count: 30,
+      pending_manual_reviews: 0,
+      total_procurement_decisions: 0,
+      active_policies: 10,
+    });
+
+    const user = userEvent.setup();
+    renderApp("/", null);
+
+    expect(await screen.findByText(/Sign in to Procurement Intelligence/i)).toBeInTheDocument();
+    await user.type(screen.getByLabelText(/Email Address/i), "manager@buildwise-synthetic.local");
+    await user.type(screen.getByLabelText(/Password/i), "StrongPass123!");
+    await user.click(screen.getByRole("button", { name: /Sign In/i }));
+
+    expect(await screen.findByText("Procurement Intelligence Dashboard")).toBeInTheDocument();
   });
 });

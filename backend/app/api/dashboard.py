@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.auth.rbac import require_permission
 from app.database.session import get_db
 from app.models import (
     DecisionVendorEvaluation,
@@ -12,6 +13,7 @@ from app.models import (
     ProcurementPolicy,
     ProcurementRequest,
     Quotation,
+    User,
     Vendor,
     VendorPerformanceSnapshot,
 )
@@ -32,7 +34,10 @@ class DashboardSummaryResponse(BaseModel):
 
 
 @router.get("/summary", response_model=DashboardSummaryResponse)
-def get_dashboard_summary(db: Session = Depends(get_db)) -> DashboardSummaryResponse:
+def get_dashboard_summary(
+    _user: User = Depends(require_permission("dashboard:read")),
+    db: Session = Depends(get_db),
+) -> DashboardSummaryResponse:
     """Return read-only procurement counts from existing PostgreSQL tables."""
     total_prs = db.scalar(select(func.count(ProcurementRequest.id))) or 0
     total_quotes = db.scalar(select(func.count(Quotation.id))) or 0

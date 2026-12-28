@@ -3,7 +3,9 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.auth.rbac import require_permission
 from app.database.session import get_db
+from app.models.users import User
 from app.tools.comparison_tools import compare_vendor_quotes
 from app.tools.cost_calculator import calculate_total_cost
 from app.tools.exceptions import ToolDatabaseError, ToolInputError, ToolNotFoundError
@@ -44,7 +46,10 @@ def _handle_tool_error(exc: Exception) -> HTTPException:
 
 
 @router.post("/calculate-cost", response_model=CostCalculationOutput)
-def api_calculate_total_cost(payload: CostCalculationInput) -> CostCalculationOutput:
+def api_calculate_total_cost(
+    payload: CostCalculationInput,
+    _user: User = Depends(require_permission("tools:read")),
+) -> CostCalculationOutput:
     """Calculate deterministic quotation landed cost breakdown."""
     try:
         return calculate_total_cost(payload)
@@ -53,7 +58,10 @@ def api_calculate_total_cost(payload: CostCalculationInput) -> CostCalculationOu
 
 
 @router.get("/staged-quotations/{document_id}", response_model=ExtractQuotationDataOutput)
-def api_extract_quotation_data(document_id: str) -> ExtractQuotationDataOutput:
+def api_extract_quotation_data(
+    document_id: str,
+    _user: User = Depends(require_permission("tools:read")),
+) -> ExtractQuotationDataOutput:
     """Retrieve staged quotation extraction data without approving it."""
     try:
         return extract_quotation_data(ExtractQuotationDataInput(document_id=document_id))
@@ -64,6 +72,7 @@ def api_extract_quotation_data(document_id: str) -> ExtractQuotationDataOutput:
 @router.post("/compare-quotes", response_model=CompareVendorQuotesOutput)
 def api_compare_vendor_quotes(
     payload: CompareVendorQuotesInput,
+    _user: User = Depends(require_permission("tools:read")),
     db: Session = Depends(get_db),
 ) -> CompareVendorQuotesOutput:
     """Compare quotations for a procurement request."""
@@ -76,6 +85,7 @@ def api_compare_vendor_quotes(
 @router.post("/validate-specifications", response_model=ValidateSpecificationsOutput)
 def api_validate_specifications(
     payload: ValidateSpecificationsInput,
+    _user: User = Depends(require_permission("tools:read")),
     db: Session = Depends(get_db),
 ) -> ValidateSpecificationsOutput:
     """Validate requested vs. quoted material specifications."""
@@ -88,6 +98,7 @@ def api_validate_specifications(
 @router.post("/check-policy", response_model=CheckProcurementPolicyOutput)
 def api_check_procurement_policy(
     payload: CheckProcurementPolicyInput,
+    _user: User = Depends(require_permission("tools:read")),
     db: Session = Depends(get_db),
 ) -> CheckProcurementPolicyOutput:
     """Run deterministic procurement policy compliance checks."""
@@ -100,6 +111,7 @@ def api_check_procurement_policy(
 @router.post("/evaluate-vendor", response_model=EvaluateVendorOutput)
 def api_evaluate_vendor(
     payload: EvaluateVendorInput,
+    _user: User = Depends(require_permission("tools:read")),
     db: Session = Depends(get_db),
 ) -> EvaluateVendorOutput:
     """Evaluate a vendor using historical records and separate eligibility rules."""

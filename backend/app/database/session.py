@@ -12,12 +12,17 @@ from app.core.config import get_settings
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
+_connect_args: dict[str, str] = {}
+if settings.db_ssl_mode:
+    _connect_args["sslmode"] = settings.db_ssl_mode
+
 engine = create_engine(
     settings.database_url,
     echo=settings.sql_echo,
     pool_pre_ping=True,
-    pool_size=5,
-    max_overflow=10,
+    pool_size=settings.db_pool_size,
+    max_overflow=settings.db_max_overflow,
+    connect_args=_connect_args,
 )
 
 SessionLocal = sessionmaker(

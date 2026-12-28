@@ -225,6 +225,7 @@ def test_full_procurement_relationships(db_session: Session) -> None:
         recommended_vendor_id=vendor.id,
         recommended_quotation_id=quotation.id,
         approved_by_id=officer.id,
+        created_by_id=officer.id,
         decision_status="approved",
         recommended_total_amount=Decimal("1140000.00"),
         decided_at=datetime.now(timezone.utc),

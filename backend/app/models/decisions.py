@@ -66,6 +66,21 @@ class ProcurementDecision(TimestampMixin, Base):
         index=True,
         nullable=True,
     )
+    created_by_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        index=True,
+        nullable=False,
+    )
+    thread_id: Mapped[str | None] = mapped_column(
+        String(100), unique=True, index=True, nullable=True
+    )
+    workflow_status: Mapped[str | None] = mapped_column(
+        String(40), index=True, nullable=True
+    )
+    workflow_payload: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB, nullable=True
+    )
     decision_status: Mapped[str] = mapped_column(
         String(40),
         default="proposed",
@@ -97,7 +112,12 @@ class ProcurementDecision(TimestampMixin, Base):
         back_populates="recommended_in_decisions"
     )
     approved_by: Mapped["User | None"] = relationship(
-        back_populates="approved_decisions"
+        foreign_keys=[approved_by_id],
+        back_populates="approved_decisions",
+    )
+    created_by: Mapped["User"] = relationship(
+        foreign_keys=[created_by_id],
+        back_populates="created_decisions",
     )
     vendor_evaluations: Mapped[list["DecisionVendorEvaluation"]] = relationship(
         back_populates="procurement_decision", cascade="all, delete-orphan"

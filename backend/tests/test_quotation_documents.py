@@ -9,14 +9,19 @@ import fitz
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 import pytest
+from sqlalchemy.orm import Session
 
+from app.auth.rbac import get_current_user
 from app.core.config import get_settings
+from app.database.session import get_db
 from app.main import app
+from app.models.users import User
 
 
 @pytest.fixture()
 def isolated_tmp_dir(
     monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
 ) -> Generator[Path, None, None]:
     """Direct uploads and staging JSONs to an isolated workspace temp directory."""
     base = Path(__file__).resolve().parents[1] / ".pytest_tmp" / str(uuid.uuid4())
@@ -25,9 +30,22 @@ def isolated_tmp_dir(
     monkeypatch.setattr(settings, "quotation_upload_dir", str(base / "uploads"))
     monkeypatch.setattr(settings, "quotation_staging_dir", str(base / "staging"))
     monkeypatch.setattr(settings, "max_upload_size_bytes", 2 * 1024 * 1024)
+
+    test_user = User(
+        email=f"doc.tester.{uuid.uuid4().hex[:6]}@buildwise-synthetic.local",
+        full_name="Doc Tester",
+        role="procurement_manager",
+        is_active=True,
+    )
+    db_session.add(test_user)
+    db_session.flush()
+
+    app.dependency_overrides[get_db] = lambda: db_session
+    app.dependency_overrides[get_current_user] = lambda: test_user
     try:
         yield base
     finally:
+        app.dependency_overrides.clear()
         shutil.rmtree(base, ignore_errors=True)
 
 

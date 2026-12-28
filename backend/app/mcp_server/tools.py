@@ -2,16 +2,23 @@
 
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any
 
 from qdrant_client import QdrantClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.agents.workflow import run_procurement_workflow
+from app.auth.rbac import assert_owner_or_permission
 from app.core.config import get_settings
 from app.database.session import SessionLocal
 from app.llm.provider import LLMConfigurationError, get_chat_model, validate_provider_config
 from app.mcp_server.errors import MCPToolError, map_exception_to_mcp_error
+from app.models.auth import WorkflowThread
+from app.models.procurement import ProcurementRequest
+from app.models.users import User
 from app.mcp_server.schemas import (
     CheckProcurementPolicyInput,
     CompareVendorQuotesInput,
@@ -29,6 +36,20 @@ from app.tools.cost_calculator import calculate_total_cost
 from app.tools.policy_tools import check_procurement_policy
 from app.tools.specification_tools import validate_specifications
 from app.tools.vendor_tools import evaluate_vendor
+
+
+@dataclass(frozen=True)
+class MCPPrincipal:
+    """Authenticated principal scoped to an MCP request."""
+
+    user_id: int | None
+    role: str
+    is_service_token: bool = False
+
+
+current_mcp_principal: ContextVar[MCPPrincipal | None] = ContextVar(
+    "current_mcp_principal", default=None
+)
 
 
 class BuildWiseMCPToolset:
@@ -59,10 +80,34 @@ class BuildWiseMCPToolset:
         except Exception as exc:  # noqa: BLE001
             raise map_exception_to_mcp_error(exc, "calculate_total_cost") from exc
 
+    def _enforce_pr_access(self, session: Session, pr_id: int | None) -> None:
+        principal = current_mcp_principal.get()
+        if principal is not None and principal.is_service_token and pr_id is not None:
+            raise MCPToolError(
+                "FORBIDDEN",
+                "Shared service tokens cannot bypass user-level authorization for procurement requests; use a per-user JWT.",
+            )
+        if principal is None or principal.user_id is None or pr_id is None:
+            return
+        user = session.get(User, principal.user_id)
+        if user is None or not user.is_active:
+            raise MCPToolError("UNAUTHORIZED", "Authenticated MCP user is inactive.")
+        pr = session.get(ProcurementRequest, pr_id)
+        if pr is not None:
+            assert_owner_or_permission(
+                user=user,
+                owner_user_id=pr.requester_id,
+                read_all_permission="procurement:read_all",
+                db=session,
+                resource_type="procurement_request",
+                resource_id=str(pr.id),
+            )
+
     def compare_vendor_quotes(self, payload: CompareVendorQuotesInput) -> dict[str, Any]:
         """Compare vendor quotations for a procurement request with safeguards."""
         try:
             with self._db_session() as session:
+                self._enforce_pr_access(session, payload.procurement_request_id)
                 return compare_vendor_quotes(payload, session=session).model_dump(
                     mode="json"
                 )
@@ -89,6 +134,7 @@ class BuildWiseMCPToolset:
         """Run deterministic procurement policy rule checks (separate from RAG)."""
         try:
             with self._db_session() as session:
+                self._enforce_pr_access(session, payload.procurement_request_id)
                 return check_procurement_policy(payload, session=session).model_dump(
                     mode="json"
                 )
@@ -154,6 +200,35 @@ class BuildWiseMCPToolset:
                 llm = None
 
             with self._db_session() as session:
+                principal = current_mcp_principal.get()
+                if principal is not None and principal.is_service_token:
+                    raise MCPToolError(
+                        "FORBIDDEN",
+                        "Shared service tokens cannot run user-scoped procurement analysis; use a per-user JWT.",
+                    )
+                self._enforce_pr_access(session, payload.procurement_request_id)
+                if (
+                    principal is not None
+                    and principal.user_id is not None
+                    and payload.thread_id
+                ):
+                    wt = session.scalar(
+                        select(WorkflowThread).where(
+                            WorkflowThread.thread_id == payload.thread_id
+                        )
+                    )
+                    if wt is not None:
+                        user = session.get(User, principal.user_id)
+                        if user is None:
+                            raise MCPToolError("UNAUTHORIZED", "User not found.")
+                        assert_owner_or_permission(
+                            user=user,
+                            owner_user_id=wt.owner_user_id,
+                            read_all_permission="procurement:read_all",
+                            db=session,
+                            resource_type="workflow_thread",
+                            resource_id=payload.thread_id,
+                        )
                 resp = run_procurement_workflow(
                     request=payload,
                     session=session,

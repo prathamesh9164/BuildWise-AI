@@ -2,6 +2,7 @@
 
 from datetime import date
 import logging
+from typing import Any
 import uuid
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -28,7 +29,7 @@ def _route_from_supervisor(state: ProcurementGraphState) -> str:
 
 def build_procurement_graph(
     nodes: ProcurementAgentNodes,
-    checkpointer: MemorySaver | None = None,
+    checkpointer: Any | None = None,
 ):
     """Compile the explicit supervisor-based LangGraph StateGraph."""
     graph = StateGraph(ProcurementGraphState)
@@ -74,6 +75,7 @@ def run_procurement_workflow(
     llm: BaseChatModel | None = None,
     qdrant_collection: str | None = None,
     max_iterations: int | None = None,
+    checkpointer: Any | None = None,
 ) -> ProcurementWorkflowResponse:
     """Execute the multi-agent procurement intelligence workflow end-to-end."""
     settings = get_settings()
@@ -88,7 +90,7 @@ def run_procurement_workflow(
         qdrant_collection=qdrant_collection,
         max_llm_retries=settings.llm_max_retries,
     )
-    compiled = build_procurement_graph(nodes)
+    compiled = build_procurement_graph(nodes, checkpointer=checkpointer)
 
     initial_state: ProcurementGraphState = {
         "thread_id": thread_id,

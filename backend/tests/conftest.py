@@ -1,9 +1,18 @@
 """Pytest configuration with isolated PostgreSQL test database and savepoints."""
 
 from collections.abc import Generator
+import os
 from urllib.parse import urlparse
 
 import pytest
+
+# Isolate pytest from remote production DATABASE_URL / QDRANT_URL / STORAGE_PROVIDER in .env
+os.environ.pop("DATABASE_URL", None)
+os.environ.pop("DATABASE_URL_OVERRIDE", None)
+os.environ.pop("QDRANT_URL", None)
+os.environ.pop("QDRANT_API_KEY", None)
+os.environ.pop("STORAGE_PROVIDER", None)
+os.environ.pop("STORAGE_BACKEND", None)
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session, sessionmaker
@@ -48,6 +57,16 @@ def _ensure_test_database_exists(test_url_str: str) -> None:
                 conn.execute(text(f'CREATE DATABASE "{safe_name}"'))
     finally:
         admin_engine.dispose()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_local_qdrant_for_tests() -> None:
+    """Ensure automated tests target local test DB/Qdrant/storage rather than remote .env URLs."""
+    settings = get_settings()
+    settings.database_url_override = None
+    settings.qdrant_url = None
+    settings.qdrant_api_key = None
+    settings.storage_backend = "local"
 
 
 @pytest.fixture(scope="session")

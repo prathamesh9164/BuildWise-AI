@@ -5,8 +5,10 @@ import hmac
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.auth.rbac import require_permission
 from app.core.config import get_settings
 from app.database.session import get_db
+from app.models.users import User
 from app.schemas.policy_rag import (
     PolicyHealthResponse,
     PolicyIngestRequest,
@@ -54,6 +56,7 @@ def api_ingest_policies(
 @router.post("/search", response_model=PolicySearchResponse)
 def api_search_policies(
     payload: PolicySearchRequest,
+    _user: User = Depends(require_permission("policies:read")),
     db: Session = Depends(get_db),
 ) -> PolicySearchResponse:
     """Semantically search procurement policies verified against PostgreSQL."""
@@ -65,14 +68,15 @@ def api_search_policies(
 def api_policies_health() -> PolicyHealthResponse:
     """Return Qdrant connectivity and policy collection status without credentials."""
     settings = get_settings()
+    target_collection = settings.resolved_qdrant_collection()
     client = get_qdrant_client()
     connected, exists, points_count = check_qdrant_health(
-        client, collection_name=settings.qdrant_collection
+        client, collection_name=target_collection
     )
     return PolicyHealthResponse(
         status="ok" if connected else "degraded",
         qdrant_connected=connected,
         collection_exists=exists,
-        collection_name=settings.qdrant_collection,
+        collection_name=target_collection,
         points_count=points_count,
     )

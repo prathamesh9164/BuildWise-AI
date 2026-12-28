@@ -36,6 +36,11 @@ def map_exception_to_mcp_error(exc: Exception, tool_name: str) -> MCPToolError:
         )
     if isinstance(exc, LLMConfigurationError):
         return MCPToolError("LLM_CONFIGURATION_ERROR", str(exc))
+    if "HTTPException" in type(exc).__name__:
+        status_code = getattr(exc, "status_code", 403)
+        detail = getattr(exc, "detail", "Access denied.")
+        code = "UNAUTHORIZED" if status_code == 401 else "FORBIDDEN" if status_code == 403 else "TOOL_EXECUTION_ERROR"
+        return MCPToolError(code, str(detail))
 
     logger.warning("Unexpected error in MCP tool %s: %s", tool_name, type(exc).__name__)
     return MCPToolError(

@@ -1,5 +1,5 @@
-import { FileUp, Loader2, Sparkles } from "lucide-react";
-import { useState, type DragEvent } from "react";
+import { Download, Eye, FileUp, Loader2, Sparkles, Trash2 } from "lucide-react";
+import { useEffect, useState, type DragEvent } from "react";
 import { AlertBanner } from "../components/shared/AlertBanner";
 import { DocumentStatusBadge } from "../components/shared/StatusBadge";
 import { useExtractQuotation, useUploadQuotation } from "../hooks/useProcurement";
@@ -27,6 +27,30 @@ export function QuotationDocumentsPage() {
     useState<QuotationExtractionResult | null>(null);
   const [activeValidation, setActiveValidation] =
     useState<QuotationValidationResponse | null>(null);
+  const [busyDocId, setBusyDocId] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    apiClient
+      .listQuotationDocuments()
+      .then((rows) => {
+        if (!active || rows.length === 0) return;
+        const mapped: StoredDocumentRef[] = rows.map((r) => ({
+          document_id: r.document_id,
+          original_filename: r.original_filename,
+          file_format: r.file_format,
+          status: r.status,
+          uploaded_at: r.created_at,
+        }));
+        setStagedList(mapped);
+      })
+      .catch(() => {
+        // Keep session list if backend list is unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleFile = (file: File | undefined) => {
     setClientError(null);
@@ -79,6 +103,57 @@ export function QuotationDocumentsPage() {
         }
       },
     });
+  };
+
+  const handleView = async (doc: StoredDocumentRef) => {
+    setClientError(null);
+    setBusyDocId(doc.document_id);
+    try {
+      const extracted = await apiClient.getQuotationDocument(doc.document_id);
+      setActiveExtraction(extracted);
+      try {
+        const val = await apiClient.getQuotationValidation(doc.document_id);
+        setActiveValidation(val);
+      } catch {
+        setActiveValidation(null);
+      }
+    } catch (err) {
+      setClientError(err instanceof Error ? err.message : "Failed to load document details.");
+    } finally {
+      setBusyDocId(null);
+    }
+  };
+
+  const handleDownload = async (doc: StoredDocumentRef) => {
+    setClientError(null);
+    setBusyDocId(doc.document_id);
+    try {
+      await apiClient.downloadQuotationDocument(doc.document_id, doc.original_filename);
+    } catch (err) {
+      setClientError(err instanceof Error ? err.message : "Failed to download document.");
+    } finally {
+      setBusyDocId(null);
+    }
+  };
+
+  const handleDelete = async (doc: StoredDocumentRef) => {
+    if (!window.confirm(`Delete "${doc.original_filename}" permanently from staging storage?`)) {
+      return;
+    }
+    setClientError(null);
+    setBusyDocId(doc.document_id);
+    try {
+      await apiClient.deleteQuotationDocument(doc.document_id);
+      setStagedList((prev) => prev.filter((item) => item.document_id !== doc.document_id));
+      if (activeExtraction?.document_id === doc.document_id) {
+        setActiveExtraction(null);
+        setActiveValidation(null);
+      }
+    } catch (err) {
+      setClientError(err instanceof Error ? err.message : "Failed to delete document.");
+    } finally {
+      setBusyDocId(null);
+    }
   };
 
   return (
@@ -182,15 +257,47 @@ export function QuotationDocumentsPage() {
                       <DocumentStatusBadge status={doc.status} />
                     </td>
                     <td className="px-3 py-2">
-                      <button
-                        type="button"
-                        onClick={() => handleExtract(doc)}
-                        disabled={extractMutation.isPending}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-50"
-                      >
-                        <Sparkles className="h-3.5 w-3.5" />
-                        Extract & Validate
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleExtract(doc)}
+                          disabled={extractMutation.isPending || busyDocId === doc.document_id}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-50"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" />
+                          {doc.status === "failed" ? "Retry Extract" : "Extract & Validate"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleView(doc)}
+                          disabled={busyDocId === doc.document_id}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          title="View extracted details"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          View
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDownload(doc)}
+                          disabled={busyDocId === doc.document_id}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          title="Download original file"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          Download
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDelete(doc)}
+                          disabled={busyDocId === doc.document_id}
+                          className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+                          title="Delete document"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Delete
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}

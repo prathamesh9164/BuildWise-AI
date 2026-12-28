@@ -2,12 +2,9 @@ import { Activity, Database, FileSpreadsheet, SearchCheck, Server } from "lucide
 import { Link } from "react-router-dom";
 import { AlertBanner } from "../components/shared/AlertBanner";
 import { useSystemHealth } from "../hooks/useProcurement";
-import { loadAnalysisHistory, loadStagedDocuments } from "../services/sessionStorage";
 
 export function DashboardPage() {
   const { dbHealth, llmHealth, policyHealth, dashboardSummary } = useSystemHealth();
-  const analyses = loadAnalysisHistory();
-  const stagedDocs = loadStagedDocuments();
   const summary = dashboardSummary.data;
 
   const backendUnavailable =
@@ -146,9 +143,11 @@ export function DashboardPage() {
             </p>
           </div>
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
-            <p className="text-xs text-slate-500">Session Analyses / Staged Docs</p>
+            <p className="text-xs text-slate-500">Persisted Procurement Decisions</p>
             <p className="mt-1 text-2xl font-bold text-slate-900">
-              {analyses.length} / {stagedDocs.length}
+              {dashboardSummary.isLoading
+                ? "..."
+                : summary?.total_procurement_decisions ?? "Unavailable"}
             </p>
           </div>
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">

@@ -5,6 +5,7 @@ from datetime import date
 import json
 from pathlib import Path
 import sys
+import time
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
@@ -60,20 +61,26 @@ EVAL_DATASET: list[EvalCase] = [
 ]
 
 
-def run_evaluation(top_k: int = 3) -> dict[str, object]:
-    """Run all 22 evaluation queries and compute Precision@K, Recall@K, and MRR."""
+def run_evaluation(
+    top_k: int = 3,
+    collection_name: str | None = None,
+) -> dict[str, object]:
+    """Run all 22 evaluation queries and compute Precision@K, Recall@K, MRR, and latency."""
     settings = get_settings()
+    target_collection = collection_name or settings.resolved_qdrant_collection()
     engine = create_engine(settings.database_url, pool_pre_ping=True)
     client = get_qdrant_client()
 
     precisions: list[float] = []
     recalls: list[float] = []
     reciprocal_ranks: list[float] = []
+    latencies_ms: list[float] = []
     failed_cases: list[dict[str, object]] = []
 
     try:
         with Session(engine) as session:
             for case in EVAL_DATASET:
+                t0 = time.perf_counter()
                 resp = retrieve_policies(
                     session=session,
                     qdrant_client=client,
@@ -82,8 +89,10 @@ def run_evaluation(top_k: int = 3) -> dict[str, object]:
                         top_k=top_k,
                         mode=case.mode,  # type: ignore[arg-type]
                     ),
+                    collection_name=target_collection,
                     as_of_date=date(2026, 6, 15),
                 )
+                latencies_ms.append((time.perf_counter() - t0) * 1000.0)
                 retrieved_codes = [r.policy_code for r in resp.results]
                 expected_set = set(case.expected_policy_codes)
 
@@ -132,11 +141,14 @@ def run_evaluation(top_k: int = 3) -> dict[str, object]:
 
     n = len(EVAL_DATASET)
     return {
+        "collection_name": target_collection,
+        "embedding_provider": settings.embedding_provider,
         "total_queries": n,
         "top_k": top_k,
         "precision_at_k": round(sum(precisions) / n, 4),
         "recall_at_k": round(sum(recalls) / n, 4),
         "mrr": round(sum(reciprocal_ranks) / n, 4),
+        "avg_latency_ms": round(sum(latencies_ms) / n, 2),
         "failed_cases": failed_cases,
     }
 

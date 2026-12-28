@@ -2,6 +2,7 @@
 
 from app.models.analytics import MaterialPriceHistory, VendorPerformanceSnapshot
 from app.models.audit import AuditLog
+from app.models.auth import RefreshToken, StagedQuotationDocument, WorkflowThread
 from app.models.decisions import DecisionVendorEvaluation, ProcurementDecision
 from app.models.deliveries import Delivery, DeliveryItem, QualityInspection
 from app.models.knowledge import PolicyChunk, ProcurementPolicy
@@ -32,8 +33,11 @@ __all__ = [
     "QualityInspection",
     "Quotation",
     "QuotationItem",
+    "RefreshToken",
+    "StagedQuotationDocument",
     "User",
     "Vendor",
     "VendorDocument",
     "VendorPerformanceSnapshot",
+    "WorkflowThread",
 ]

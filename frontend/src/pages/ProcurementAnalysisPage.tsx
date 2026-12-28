@@ -6,7 +6,6 @@ import { z } from "zod";
 import { DecisionDetailsPanel } from "../components/procurement/DecisionDetailsPanel";
 import { AlertBanner } from "../components/shared/AlertBanner";
 import { useAnalyzeProcurement } from "../hooks/useProcurement";
-import { saveAnalysisRecord } from "../services/sessionStorage";
 import type { ProcurementWorkflowResponse } from "../types/api";
 
 const analysisSchema = z.object({
@@ -66,12 +65,6 @@ export function ProcurementAnalysisPage() {
     mutation.mutate(payload, {
       onSuccess: (data) => {
         setResult(data);
-        saveAnalysisRecord({
-          id: data.thread_id,
-          createdAt: new Date().toISOString(),
-          request: payload,
-          response: data,
-        });
       },
     });
   };

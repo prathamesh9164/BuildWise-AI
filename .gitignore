@@ -1,3 +1,11 @@
+# Database dumps, backups, and keys
+*.sql
+*.dump
+*.bak
+*.pem
+*.key
+backups/
+
 # Environment files
 .env
 .env.*

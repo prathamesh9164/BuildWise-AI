@@ -387,3 +387,52 @@ export interface StoredDocumentRef {
   status: DocumentStagingStatus;
   uploaded_at: string;
 }
+
+export interface AuthUser {
+  id: number;
+  email: string;
+  full_name: string;
+  role: string;
+  department: string | null;
+  is_active: boolean;
+  last_login_at: string | null;
+  permissions: string[];
+}
+
+export interface LoginRequest {
+  email: string;
+  password: string;
+}
+
+export interface TokenResponse {
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+  csrf_token: string;
+  user: AuthUser;
+}
+
+export interface ProcurementHistoryItem {
+  id: number;
+  procurement_request_id: number;
+  thread_id: string | null;
+  created_by_id: number;
+  approved_by_id: number | null;
+  decision_status: string;
+  workflow_status: string | null;
+  recommended_vendor_id: number | null;
+  recommended_quotation_id: number | null;
+  recommended_total_amount: string | null;
+  currency: string;
+  rationale: string | null;
+  decided_at: string | null;
+  created_at: string;
+  workflow_payload: ProcurementWorkflowResponse | null;
+}
+
+export interface ProcurementHistoryListResponse {
+  total: number;
+  limit: number;
+  offset: number;
+  items: ProcurementHistoryItem[];
+}

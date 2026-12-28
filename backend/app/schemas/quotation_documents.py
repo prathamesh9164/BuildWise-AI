@@ -127,3 +127,21 @@ class QuotationValidationResponse(BaseModel):
     issues: list[ValidationIssue] = Field(default_factory=list)
     missing_fields: list[str] = Field(default_factory=list)
     ambiguous_fields: list[str] = Field(default_factory=list)
+
+
+class StagedQuotationListItem(BaseModel):
+    """Summary metadata for a staged quotation document."""
+
+    document_id: str
+    original_filename: str
+    file_format: Literal["pdf", "xlsx"]
+    status: str
+    created_at: datetime
+
+
+class QuotationDeleteResponse(BaseModel):
+    """Confirmation of staged quotation document deletion."""
+
+    document_id: str
+    deleted: bool
+    message: str

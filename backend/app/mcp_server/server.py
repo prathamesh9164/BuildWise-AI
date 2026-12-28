@@ -9,6 +9,8 @@ from mcp.server.mcpserver import MCPServer
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from app.auth.security import AuthError, decode_access_token
+from app.core.config import get_settings
 from app.mcp_server.schemas import (
     CheckProcurementPolicyInput,
     CompareVendorQuotesInput,
@@ -18,7 +20,11 @@ from app.mcp_server.schemas import (
     ProcurementAnalyzeRequest,
     ValidateSpecificationsInput,
 )
-from app.mcp_server.tools import BuildWiseMCPToolset
+from app.mcp_server.tools import (
+    BuildWiseMCPToolset,
+    MCPPrincipal,
+    current_mcp_principal,
+)
 
 
 def create_mcp_server(toolset: BuildWiseMCPToolset | None = None) -> MCPServer:
@@ -112,15 +118,32 @@ def create_mcp_server(toolset: BuildWiseMCPToolset | None = None) -> MCPServer:
 
 
 class BearerTokenAuthMiddleware:
-    """ASGI middleware enforcing Bearer token auth on remote Streamable HTTP MCP."""
+    """ASGI middleware enforcing Bearer auth on remote Streamable HTTP MCP.
 
-    def __init__(self, app: ASGIApp, expected_token: str) -> None:
-        if not expected_token or len(expected_token.strip()) < 16:
+    In production (`require_jwt_only=True`), only per-user JWT access tokens are
+    accepted. Shared service tokens (`MCP_AUTH_TOKEN`) are rejected in production
+    and are restricted in non-production from bypassing user-level authorization.
+    """
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        expected_token: str | None = None,
+        *,
+        require_jwt_only: bool | None = None,
+    ) -> None:
+        self.require_jwt_only = (
+            get_settings().is_production
+            if require_jwt_only is None
+            else require_jwt_only
+        )
+        cleaned = (expected_token or "").strip()
+        if not self.require_jwt_only and cleaned and len(cleaned) < 16:
             raise ValueError(
-                "MCP_AUTH_TOKEN must be at least 16 characters for Streamable HTTP transport."
+                "MCP_AUTH_TOKEN must be at least 16 characters when configured."
             )
         self.app = app
-        self.expected_token = expected_token
+        self.expected_token = "" if self.require_jwt_only else cleaned
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -132,7 +155,7 @@ class BearerTokenAuthMiddleware:
         prefix = "Bearer "
         token = auth_header[len(prefix) :] if auth_header.startswith(prefix) else ""
 
-        if not token or not hmac.compare_digest(token, self.expected_token):
+        if not token:
             resp = JSONResponse(
                 status_code=401,
                 content={"error": "Unauthorized: valid Bearer token required."},
@@ -140,17 +163,50 @@ class BearerTokenAuthMiddleware:
             await resp(scope, receive, send)
             return
 
-        await self.app(scope, receive, send)
+        principal: MCPPrincipal | None = None
+        if (
+            not self.require_jwt_only
+            and self.expected_token
+            and hmac.compare_digest(token, self.expected_token)
+        ):
+            principal = MCPPrincipal(user_id=None, role="service", is_service_token=True)
+        else:
+            try:
+                decoded = decode_access_token(token)
+                principal = MCPPrincipal(
+                    user_id=int(str(decoded["sub"])),
+                    role=str(decoded.get("role", "")),
+                    is_service_token=False,
+                )
+            except (AuthError, ValueError):
+                resp = JSONResponse(
+                    status_code=401,
+                    content={"error": "Unauthorized: invalid or expired Bearer token."},
+                )
+                await resp(scope, receive, send)
+                return
+
+        ctx_token = current_mcp_principal.set(principal)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            current_mcp_principal.reset(ctx_token)
 
 
 def create_authenticated_streamable_http_app(
     toolset: BuildWiseMCPToolset | None = None,
     auth_token: str | None = None,
+    *,
+    require_jwt_only: bool | None = None,
 ) -> ASGIApp:
     """Build an auth-guarded Streamable HTTP ASGI app for remote MCP clients."""
-    token = auth_token or os.environ.get("MCP_AUTH_TOKEN", "")
+    token = auth_token if auth_token is not None else os.environ.get("MCP_AUTH_TOKEN", "")
     mcp = create_mcp_server(toolset)
-    return BearerTokenAuthMiddleware(mcp.streamable_http_app(), expected_token=token)
+    return BearerTokenAuthMiddleware(
+        mcp.streamable_http_app(),
+        expected_token=token,
+        require_jwt_only=require_jwt_only,
+    )
 
 
 def main() -> None:

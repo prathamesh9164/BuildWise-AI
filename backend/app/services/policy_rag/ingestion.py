@@ -117,7 +117,7 @@ def ingest_policies(
 ) -> PolicyIngestResponse:
     """Ingest policy Markdown files idempotently into PostgreSQL and Qdrant."""
     settings = get_settings()
-    target_collection = collection_name or settings.qdrant_collection
+    target_collection = collection_name or settings.resolved_qdrant_collection()
     target_dir = policies_dir or DEFAULT_POLICIES_DIR
     c_size = chunk_size_tokens or settings.policy_chunk_size_tokens
     c_overlap = (
@@ -130,10 +130,11 @@ def ingest_policies(
     if not files:
         raise FileNotFoundError(f"No policy Markdown files found in {target_dir}")
 
+    vector_dim = settings.resolved_embedding_dimension()
     ensure_policy_collection(
         qdrant_client,
         collection_name=target_collection,
-        vector_size=settings.embedding_dimension,
+        vector_size=vector_dim,
     )
 
     owner_id = _resolve_policy_owner_id(session)
@@ -153,7 +154,7 @@ def ingest_policies(
     texts_to_embed = [
         f"{c.policy_title} | {c.section_heading}\n{c.chunk_text}" for c in all_chunks
     ]
-    vectors = embed_texts(texts_to_embed)
+    vectors = embed_texts(texts_to_embed, task="retrieval.passage")
 
     points: list[PointStruct] = []
     for chunk, vector in zip(all_chunks, vectors, strict=True):
@@ -187,6 +188,6 @@ def ingest_policies(
         policies_processed=len(files),
         chunks_upserted=len(points),
         collection_name=target_collection,
-        embedding_model=settings.embedding_model_name,
-        vector_dimension=settings.embedding_dimension,
+        embedding_model=settings.resolved_embedding_model_name(),
+        vector_dimension=vector_dim,
     )

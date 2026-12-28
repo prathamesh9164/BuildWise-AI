@@ -1,14 +1,16 @@
 """User ORM model."""
 
+from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import BigInteger, Boolean, Identity, String
+from sqlalchemy import BigInteger, Boolean, DateTime, Identity, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base, TimestampMixin
 
 if TYPE_CHECKING:
     from app.models.audit import AuditLog
+    from app.models.auth import RefreshToken, StagedQuotationDocument, WorkflowThread
     from app.models.decisions import ProcurementDecision
     from app.models.deliveries import Delivery, QualityInspection
     from app.models.knowledge import ProcurementPolicy
@@ -33,6 +35,10 @@ class User(TimestampMixin, Base):
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", index=True, nullable=False
     )
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_login_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     managed_projects: Mapped[list["Project"]] = relationship(
         back_populates="manager"
@@ -53,7 +59,21 @@ class User(TimestampMixin, Base):
         back_populates="owner"
     )
     approved_decisions: Mapped[list["ProcurementDecision"]] = relationship(
-        back_populates="approved_by"
+        foreign_keys="ProcurementDecision.approved_by_id",
+        back_populates="approved_by",
+    )
+    created_decisions: Mapped[list["ProcurementDecision"]] = relationship(
+        foreign_keys="ProcurementDecision.created_by_id",
+        back_populates="created_by",
+    )
+    refresh_tokens: Mapped[list["RefreshToken"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    workflow_threads: Mapped[list["WorkflowThread"]] = relationship(
+        back_populates="owner"
+    )
+    staged_documents: Mapped[list["StagedQuotationDocument"]] = relationship(
+        back_populates="owner"
     )
     audit_logs: Mapped[list["AuditLog"]] = relationship(
         back_populates="actor_user"

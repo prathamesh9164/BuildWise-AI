@@ -16,6 +16,7 @@ from app.agents.schemas import (
     RequestedMaterialItem,
 )
 from app.agents.workflow import run_procurement_workflow
+from app.auth.rbac import get_current_user
 from app.core.config import get_settings
 from app.database.session import get_db
 from app.main import app
@@ -66,10 +67,20 @@ def workflow_qdrant_collection(db_session: Session) -> Generator[str, None, None
 @pytest.fixture()
 def wf_api_client(db_session: Session) -> Generator[TestClient, None, None]:
     """FastAPI TestClient wired to isolated db_session."""
+    test_user = User(
+        email=f"wf.api.{uuid.uuid4().hex[:6]}@buildwise-synthetic.local",
+        full_name="Workflow API User",
+        role="procurement_manager",
+        is_active=True,
+    )
+    db_session.add(test_user)
+    db_session.flush()
+
     def _override_get_db() -> Generator[Session, None, None]:
         yield db_session
 
     app.dependency_overrides[get_db] = _override_get_db
+    app.dependency_overrides[get_current_user] = lambda: test_user
     try:
         yield TestClient(app)
     finally:

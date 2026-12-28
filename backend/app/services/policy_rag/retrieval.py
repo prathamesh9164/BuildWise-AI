@@ -27,7 +27,7 @@ def retrieve_policies(
 ) -> PolicySearchResponse:
     """Embed query, search Qdrant, and verify policy status/dates in PostgreSQL."""
     settings = get_settings()
-    target_collection = collection_name or settings.qdrant_collection
+    target_collection = collection_name or settings.resolved_qdrant_collection()
     target_date = as_of_date or date.today()
     min_score = (
         request.min_score
