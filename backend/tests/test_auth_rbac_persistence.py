@@ -22,12 +22,17 @@ from app.auth.security import (
     create_access_token,
     hash_password,
     login_rate_limiter,
+    registration_rate_limiter,
     verify_password,
 )
 from app.core.config import get_settings
 from app.database.session import get_db
 from app.main import app
-from app.mcp_server.schemas import CompareVendorQuotesInput
+from app.mcp_server.schemas import (
+    CompareVendorQuotesInput,
+    EvaluateVendorInput,
+    ValidateSpecificationsInput,
+)
 from app.mcp_server.server import create_authenticated_streamable_http_app
 from app.mcp_server.tools import BuildWiseMCPToolset, MCPPrincipal, current_mcp_principal
 from app.mcp_server.errors import MCPToolError
@@ -43,6 +48,7 @@ from app.models import (
     Quotation,
     QuotationItem,
     RefreshToken,
+    StagedQuotationDocument,
     User,
     Vendor,
     VendorDocument,
@@ -64,11 +70,13 @@ def auth_client(
         "test-phase11-jwt-secret-key-at-least-32-chars",
     )
     login_rate_limiter.reset()
+    registration_rate_limiter.reset()
 
     app.dependency_overrides[get_db] = lambda: db_session
     try:
         yield TestClient(app)
     finally:
+        registration_rate_limiter.reset()
         app.dependency_overrides.clear()
 
 
@@ -443,3 +451,541 @@ def test_mcp_principal_scoping_blocks_cross_user_pr_access(
             toolset.compare_vendor_quotes(CompareVendorQuotesInput(procurement_request_id=pr.id))
     finally:
         current_mcp_principal.reset(tok)
+
+
+def test_public_registration_success_role_enforcement_and_audit(
+    auth_client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Registration creates an active requester, ignores role='admin', and logs audit."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "allow_public_demo_registration", True)
+
+    email = f"reg.{uuid.uuid4().hex[:8]}@example.com"
+    resp = auth_client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email.upper(),
+            "full_name": "  Demo Requester  ",
+            "password": "StrongRegPass123!",
+            "role": "admin",
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["email"] == email
+    assert body["full_name"] == "Demo Requester"
+    assert body["is_active"] is True
+    assert body["role"] == "requester"
+
+    user = db_session.scalar(select(User).where(User.email == email))
+    assert user is not None
+    assert user.is_active is True
+    assert user.role == "requester"
+    assert verify_password("StrongRegPass123!", user.password_hash)
+
+    audit = db_session.scalar(
+        select(AuditLog).where(
+            AuditLog.entity_type == "user",
+            AuditLog.entity_id == str(user.id),
+            AuditLog.action == "user_registered",
+        )
+    )
+    assert audit is not None
+    assert audit.actor_user_id == user.id
+    assert audit.new_state == {"email": email, "role": "requester"}
+
+
+def test_public_registration_duplicate_email_and_validation(
+    auth_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Duplicate email returns 409; invalid email or short password returns 422."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "allow_public_demo_registration", True)
+
+    email = f"dup.{uuid.uuid4().hex[:8]}@example.com"
+    first = auth_client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "full_name": "First User",
+            "password": "StrongRegPass123!",
+        },
+    )
+    assert first.status_code == 201
+
+    dup = auth_client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email.upper(),
+            "full_name": "Duplicate User",
+            "password": "StrongRegPass123!",
+        },
+    )
+    assert dup.status_code == 409
+
+    bad_email = auth_client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "not-an-email",
+            "full_name": "Bad Email",
+            "password": "StrongRegPass123!",
+        },
+    )
+    assert bad_email.status_code == 422
+
+    short_pw = auth_client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": f"short.{uuid.uuid4().hex[:6]}@example.com",
+            "full_name": "Short Password",
+            "password": "TooShort1!",
+        },
+    )
+    assert short_pw.status_code == 422
+
+
+def test_public_registration_disabled_returns_403(
+    auth_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Disabled allow_public_demo_registration rejects registration with 403."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "allow_public_demo_registration", False)
+
+    resp = auth_client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": f"disabled.{uuid.uuid4().hex[:6]}@example.com",
+            "full_name": "Disabled User",
+            "password": "StrongRegPass123!",
+        },
+    )
+    assert resp.status_code == 403
+
+
+def test_public_registration_production_origin_enforcement(
+    auth_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In production, missing or disallowed Origin returns 403; allowed Origin succeeds."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "allow_public_demo_registration", True)
+    monkeypatch.setattr(settings, "app_env", "production")
+    monkeypatch.setattr(settings, "cors_origins", ["https://buildwise-ai-ecru-ten.vercel.app"])
+
+    payload = {
+        "email": f"origin.{uuid.uuid4().hex[:6]}@example.com",
+        "full_name": "Origin User",
+        "password": "StrongRegPass123!",
+    }
+
+    missing_origin = auth_client.post("/api/v1/auth/register", json=payload)
+    assert missing_origin.status_code == 403
+
+    disallowed_origin = auth_client.post(
+        "/api/v1/auth/register",
+        json=payload,
+        headers={"Origin": "https://evil.example"},
+    )
+    assert disallowed_origin.status_code == 403
+
+    allowed_origin = auth_client.post(
+        "/api/v1/auth/register",
+        json=payload,
+        headers={"Origin": "https://buildwise-ai-ecru-ten.vercel.app"},
+    )
+    assert allowed_origin.status_code == 201
+
+
+def test_public_registration_rate_limit_allows_five_blocks_sixth(
+    auth_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Five registration attempts from the same IP succeed; the sixth returns 429."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "allow_public_demo_registration", True)
+    registration_rate_limiter.reset()
+
+    for idx in range(5):
+        resp = auth_client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": f"rl.{idx}.{uuid.uuid4().hex[:6]}@example.com",
+                "full_name": f"Rate Limit User {idx}",
+                "password": "StrongRegPass123!",
+            },
+        )
+        assert resp.status_code == 201, f"Attempt {idx + 1} failed: {resp.text}"
+
+    sixth = auth_client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": f"rl.5.{uuid.uuid4().hex[:6]}@example.com",
+            "full_name": "Rate Limit User 5",
+            "password": "StrongRegPass123!",
+        },
+    )
+    assert sixth.status_code == 429
+
+
+def test_cross_user_isolation_rest_tools_workflow_and_mcp(
+    auth_client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Requester cannot access another user's PRs, quotes, or staged docs via REST tools, workflow, or MCP."""
+    owner = _create_user(
+        db_session,
+        email=f"iso.owner.{uuid.uuid4().hex[:6]}@example.com",
+        role="requester",
+    )
+    other = _create_user(
+        db_session,
+        email=f"iso.other.{uuid.uuid4().hex[:6]}@example.com",
+        role="requester",
+    )
+    pr = _seed_pr_for_user(db_session, owner)
+    quotation = db_session.scalar(
+        select(Quotation).where(Quotation.procurement_request_id == pr.id)
+    )
+    assert quotation is not None
+
+    staged_doc_id = str(uuid.uuid4())
+    db_session.add(
+        StagedQuotationDocument(
+            document_id=staged_doc_id,
+            owner_user_id=owner.id,
+            original_filename="owner_quote.pdf",
+            stored_filename=f"{staged_doc_id}.pdf",
+            file_format="pdf",
+            status="validated",
+        )
+    )
+    db_session.commit()
+
+    other_token, _ = create_access_token(user_id=other.id, email=other.email, role=other.role)
+    other_headers = {"Authorization": f"Bearer {other_token}"}
+
+    # 1. Cross-user staged quotation via REST tools
+    r_staged = auth_client.get(
+        f"/api/v1/tools/staged-quotations/{staged_doc_id}",
+        headers=other_headers,
+    )
+    assert r_staged.status_code == 403
+
+    # 2. Cross-user PR via compare-quotes and check-policy
+    r_cmp = auth_client.post(
+        "/api/v1/tools/compare-quotes",
+        headers=other_headers,
+        json={"procurement_request_id": pr.id},
+    )
+    assert r_cmp.status_code == 403
+
+    r_pol = auth_client.post(
+        "/api/v1/tools/check-policy",
+        headers=other_headers,
+        json={"procurement_request_id": pr.id, "quotation_id": quotation.id},
+    )
+    assert r_pol.status_code == 403
+
+    # 3. Cross-user quotation via REST validate-specifications
+    r_spec = auth_client.post(
+        "/api/v1/tools/validate-specifications",
+        headers=other_headers,
+        json={"quotation_id": quotation.id},
+    )
+    assert r_spec.status_code == 403
+
+    # 4. Cross-user quotation_document_ids in REST procurement analysis
+    r_analyze = auth_client.post(
+        "/api/v1/procurement/analyze",
+        headers=other_headers,
+        json={
+            "natural_language_request": "Compare this staged quotation for cement.",
+            "quotation_document_ids": [staged_doc_id],
+        },
+    )
+    assert r_analyze.status_code == 403
+
+    # 5 & 6. Cross-user quotation_document_ids and validate_specifications via MCP
+    class _Proxy:
+        def __init__(self, s: Session) -> None:
+            self._s = s
+
+        def __getattr__(self, n: str) -> Any:
+            return getattr(self._s, n)
+
+        def close(self) -> None:
+            return None
+
+    toolset = BuildWiseMCPToolset(session_factory=lambda: _Proxy(db_session))  # type: ignore[return-value]
+    tok = current_mcp_principal.set(MCPPrincipal(user_id=other.id, role=other.role))
+    try:
+        with pytest.raises(MCPToolError, match=r"\[FORBIDDEN\]"):
+            toolset.analyze_procurement_request(
+                ProcurementAnalyzeRequest(
+                    natural_language_request="Analyze staged quote",
+                    quotation_document_ids=[staged_doc_id],
+                )
+            )
+        with pytest.raises(MCPToolError, match=r"\[FORBIDDEN\]"):
+            toolset.validate_specifications(
+                ValidateSpecificationsInput(quotation_id=quotation.id)
+            )
+    finally:
+        current_mcp_principal.reset(tok)
+
+    # 7. Missing staged-document DB row fails closed (404) and never accesses storage
+    from app.api import quotation_documents as qd_api
+
+    monkeypatch.setattr(
+        qd_api,
+        "get_document_storage",
+        lambda *_a, **_kw: pytest.fail("Storage must not be accessed when DB row is missing"),
+    )
+    monkeypatch.setattr(
+        qd_api.QuotationStagingStore,
+        "load",
+        lambda *_a, **_kw: pytest.fail("Staging store must not be read when DB row is missing"),
+    )
+    missing_id = str(uuid.uuid4())
+    r_missing = auth_client.get(
+        f"/api/v1/quotation-documents/{missing_id}",
+        headers=other_headers,
+    )
+    assert r_missing.status_code == 404
+    r_missing_tool = auth_client.get(
+        f"/api/v1/tools/staged-quotations/{missing_id}",
+        headers=other_headers,
+    )
+    assert r_missing_tool.status_code == 404
+
+
+def test_dashboard_summary_scoped_by_ownership_for_requesters(
+    auth_client: TestClient,
+    db_session: Session,
+) -> None:
+    """Requesters only see their own PR/quote/decision counts; read-all roles see global totals."""
+    requester_a = _create_user(
+        db_session,
+        email=f"dash.a.{uuid.uuid4().hex[:6]}@example.com",
+        role="requester",
+    )
+    requester_b = _create_user(
+        db_session,
+        email=f"dash.b.{uuid.uuid4().hex[:6]}@example.com",
+        role="requester",
+    )
+    manager = _create_user(
+        db_session,
+        email=f"dash.mgr.{uuid.uuid4().hex[:6]}@example.com",
+        role="procurement_manager",
+    )
+    approver = _create_user(
+        db_session,
+        email=f"dash.app.{uuid.uuid4().hex[:6]}@example.com",
+        role="approver",
+    )
+
+    # Seed 1 PR + 1 quotation + 1 proposed decision for Requester B only (Requester A has 0)
+    pr_b = _seed_pr_for_user(db_session, requester_b)
+    q_b = db_session.scalar(
+        select(Quotation).where(Quotation.procurement_request_id == pr_b.id)
+    )
+    assert q_b is not None
+    db_session.add(
+        ProcurementDecision(
+            procurement_request_id=pr_b.id,
+            recommended_vendor_id=q_b.vendor_id,
+            recommended_quotation_id=q_b.id,
+            created_by_id=requester_b.id,
+            decision_status="proposed",
+            workflow_status="COMPLETED",
+            currency="INR",
+        )
+    )
+    db_session.commit()
+
+    tok_a, _ = create_access_token(
+        user_id=requester_a.id, email=requester_a.email, role=requester_a.role
+    )
+    tok_b, _ = create_access_token(
+        user_id=requester_b.id, email=requester_b.email, role=requester_b.role
+    )
+    tok_mgr, _ = create_access_token(
+        user_id=manager.id, email=manager.email, role=manager.role
+    )
+    tok_app, _ = create_access_token(
+        user_id=approver.id, email=approver.email, role=approver.role
+    )
+
+    resp_a = auth_client.get(
+        "/api/v1/dashboard/summary",
+        headers={"Authorization": f"Bearer {tok_a}"},
+    )
+    assert resp_a.status_code == 200
+    data_a = resp_a.json()
+    assert data_a["total_procurement_requests"] == 0
+    assert data_a["total_quotations"] == 0
+    assert data_a["total_procurement_decisions"] == 0
+    assert data_a["pending_manual_reviews"] == 0
+    assert data_a["total_vendors"] >= 1
+
+    resp_b = auth_client.get(
+        "/api/v1/dashboard/summary",
+        headers={"Authorization": f"Bearer {tok_b}"},
+    )
+    assert resp_b.status_code == 200
+    data_b = resp_b.json()
+    assert data_b["total_procurement_requests"] == 1
+    assert data_b["total_quotations"] == 1
+    assert data_b["total_procurement_decisions"] == 1
+    assert data_b["pending_manual_reviews"] == 1
+
+    for tok in (tok_mgr, tok_app):
+        resp_all = auth_client.get(
+            "/api/v1/dashboard/summary",
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        assert resp_all.status_code == 200
+        data_all = resp_all.json()
+        assert data_all["total_procurement_requests"] >= 1
+        assert data_all["total_quotations"] >= 1
+        assert data_all["total_procurement_decisions"] >= 1
+        assert data_all["pending_manual_reviews"] >= 1
+
+
+def test_evaluate_vendor_and_compare_quotes_cross_user_isolation(
+    auth_client: TestClient,
+    db_session: Session,
+) -> None:
+    """Enforce PR/quotation ownership on evaluate-vendor (REST & MCP) and compare-quotes quotation_ids."""
+    owner = _create_user(
+        db_session,
+        email=f"ev.owner.{uuid.uuid4().hex[:6]}@example.com",
+        role="requester",
+    )
+    other = _create_user(
+        db_session,
+        email=f"ev.other.{uuid.uuid4().hex[:6]}@example.com",
+        role="requester",
+    )
+    pr_owner = _seed_pr_for_user(db_session, owner)
+    pr_other = _seed_pr_for_user(db_session, other)
+    q_owner = db_session.scalar(
+        select(Quotation).where(Quotation.procurement_request_id == pr_owner.id)
+    )
+    assert q_owner is not None
+    db_session.commit()
+
+    owner_token, _ = create_access_token(
+        user_id=owner.id, email=owner.email, role=owner.role
+    )
+    other_token, _ = create_access_token(
+        user_id=other.id, email=other.email, role=other.role
+    )
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+    other_headers = {"Authorization": f"Bearer {other_token}"}
+
+    # 1. REST evaluate-vendor: other supplies owner's procurement_request_id -> 403
+    r_pr = auth_client.post(
+        "/api/v1/tools/evaluate-vendor",
+        headers=other_headers,
+        json={"vendor_id": q_owner.vendor_id, "procurement_request_id": pr_owner.id},
+    )
+    assert r_pr.status_code == 403
+
+    # 2. REST evaluate-vendor: other supplies owner's quotation_id -> 403
+    r_q = auth_client.post(
+        "/api/v1/tools/evaluate-vendor",
+        headers=other_headers,
+        json={"vendor_id": q_owner.vendor_id, "quotation_id": q_owner.id},
+    )
+    assert r_q.status_code == 403
+
+    # Authorized REST evaluate-vendor (no optional IDs, and with own PR + quotation) -> 200
+    r_shared = auth_client.post(
+        "/api/v1/tools/evaluate-vendor",
+        headers=other_headers,
+        json={"vendor_id": q_owner.vendor_id},
+    )
+    assert r_shared.status_code == 200
+    r_own = auth_client.post(
+        "/api/v1/tools/evaluate-vendor",
+        headers=owner_headers,
+        json={
+            "vendor_id": q_owner.vendor_id,
+            "procurement_request_id": pr_owner.id,
+            "quotation_id": q_owner.id,
+        },
+    )
+    assert r_own.status_code == 200
+
+    # 3 & 4. MCP evaluate_vendor: other supplies owner's PR or quotation_id -> FORBIDDEN
+    class _Proxy:
+        def __init__(self, s: Session) -> None:
+            self._s = s
+
+        def __getattr__(self, n: str) -> Any:
+            return getattr(self._s, n)
+
+        def close(self) -> None:
+            return None
+
+    toolset = BuildWiseMCPToolset(session_factory=lambda: _Proxy(db_session))  # type: ignore[return-value]
+    tok_other = current_mcp_principal.set(MCPPrincipal(user_id=other.id, role=other.role))
+    try:
+        with pytest.raises(MCPToolError, match=r"\[FORBIDDEN\]"):
+            toolset.evaluate_vendor(
+                EvaluateVendorInput(
+                    vendor_id=q_owner.vendor_id,
+                    procurement_request_id=pr_owner.id,
+                )
+            )
+        with pytest.raises(MCPToolError, match=r"\[FORBIDDEN\]"):
+            toolset.evaluate_vendor(
+                EvaluateVendorInput(
+                    vendor_id=q_owner.vendor_id,
+                    quotation_id=q_owner.id,
+                )
+            )
+    finally:
+        current_mcp_principal.reset(tok_other)
+
+    tok_owner = current_mcp_principal.set(MCPPrincipal(user_id=owner.id, role=owner.role))
+    try:
+        mcp_ok = toolset.evaluate_vendor(
+            EvaluateVendorInput(
+                vendor_id=q_owner.vendor_id,
+                procurement_request_id=pr_owner.id,
+                quotation_id=q_owner.id,
+            )
+        )
+        assert mcp_ok["vendor_id"] == q_owner.vendor_id
+    finally:
+        current_mcp_principal.reset(tok_owner)
+
+    # 5. REST compare-quotes: other owns pr_other but supplies owner's quotation_id -> 403
+    r_cmp_cross = auth_client.post(
+        "/api/v1/tools/compare-quotes",
+        headers=other_headers,
+        json={
+            "procurement_request_id": pr_other.id,
+            "quotation_ids": [q_owner.id],
+        },
+    )
+    assert r_cmp_cross.status_code == 403
+
+    # Authorized REST compare-quotes on own PR -> 200
+    r_cmp_own = auth_client.post(
+        "/api/v1/tools/compare-quotes",
+        headers=owner_headers,
+        json={
+            "procurement_request_id": pr_owner.id,
+            "quotation_ids": [q_owner.id],
+        },
+    )
+    assert r_cmp_own.status_code == 200

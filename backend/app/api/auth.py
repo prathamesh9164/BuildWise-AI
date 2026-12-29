@@ -11,6 +11,7 @@ from app.auth.rbac import get_current_user, get_permissions_for_role, require_pe
 from app.auth.schemas import (
     LoginRequest,
     ProfileUpdateRequest,
+    PublicRegistrationRequest,
     TokenResponse,
     UserCreateRequest,
     UserOut,
@@ -24,6 +25,7 @@ from app.auth.security import (
     hash_refresh_token,
     login_rate_limiter,
     postgres_login_rate_limiter,
+    registration_rate_limiter,
     verify_password,
 )
 from app.core.config import get_settings
@@ -386,17 +388,33 @@ def update_my_profile(
     db.refresh(current_user)
     return _to_user_out(current_user)
 
-
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 def register_user(
-    payload: UserCreateRequest,
+    payload: PublicRegistrationRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> UserOut:
-    """Optional public registration (disabled by default; always assigns 'requester')."""
-    if not get_settings().allow_public_registration:
+    """Public demo registration; always assigns the requester role."""
+    settings = get_settings()
+
+    if not settings.allow_public_demo_registration:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Public registration is disabled. Contact an administrator.",
+            detail="Public registration is currently unavailable.",
+        )
+
+    _validate_allowed_origin(request, require_in_prod=True)
+
+    client_ip = request.client.host if request.client else "unknown"
+
+    if not registration_rate_limiter.check_and_record(
+        client_ip,
+        max_attempts=5,
+        window_seconds=900,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many registration attempts. Please try again later.",
         )
 
     email = payload.email.strip().lower()
@@ -408,14 +426,14 @@ def register_user(
 
     user = User(
         email=email,
-        full_name=payload.full_name,
-        role="requester",  # Never allow self-registration to grant elevated roles
-        department=payload.department,
+        full_name=payload.full_name.strip(),
+        role="requester",
         is_active=True,
         password_hash=hash_password(payload.password),
     )
     db.add(user)
     db.flush()
+
     record_audit_event(
         db,
         actor_user_id=user.id,
@@ -424,7 +442,9 @@ def register_user(
         action="user_registered",
         new_state={"email": user.email, "role": user.role},
     )
+
     db.commit()
+    db.refresh(user)
     return _to_user_out(user)
 
 

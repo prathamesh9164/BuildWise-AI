@@ -16,6 +16,7 @@ from app.agents.schemas import (
     ProcurementWorkflowResponse,
 )
 from app.agents.workflow import run_procurement_workflow
+from app.api.quotation_documents import authorize_staged_doc
 from app.auth.audit import record_audit_event
 from app.auth.rbac import (
     assert_owner_or_permission,
@@ -110,6 +111,9 @@ def api_analyze_procurement(
                 resource_type="procurement_request",
                 resource_id=str(pr.id),
             )
+
+    for doc_id in payload.quotation_document_ids:
+        authorize_staged_doc(db, doc_id, current_user)
 
     thread_id = payload.thread_id or str(uuid.uuid4())
     existing_thread = db.scalar(

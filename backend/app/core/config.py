@@ -124,6 +124,7 @@ class Settings(BaseSettings):
     auth_rate_limit_max_attempts: int = 10
     auth_rate_limit_window_seconds: int = 300
     allow_public_registration: bool = False
+    allow_public_demo_registration: bool = False
     allow_admin_bootstrap: bool = False
     bootstrap_admin_email: str | None = None
     bootstrap_admin_password: str | None = None
