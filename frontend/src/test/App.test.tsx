@@ -517,4 +517,66 @@ describe("BuildWise AI Frontend", () => {
 
     expect(await screen.findByText("Procurement Intelligence Dashboard")).toBeInTheDocument();
   });
+
+  it("validates public registration inputs, handles API errors, and returns to Sign In on success", async () => {
+    const loginSpy = vi.spyOn(apiClient, "login");
+    const registerSpy = vi
+      .spyOn(apiClient, "register")
+      .mockRejectedValueOnce(new ApiClientError("An account with this email already exists.", 409))
+      .mockResolvedValueOnce({
+        id: 42,
+        email: "new.requester@example.com",
+        full_name: "New Requester",
+        role: "requester",
+        department: null,
+        is_active: true,
+        last_login_at: null,
+        permissions: ["procurement:read_own"],
+      });
+
+    const user = userEvent.setup();
+    renderApp("/login", null);
+
+    expect(await screen.findByText(/Sign in to Procurement Intelligence/i)).toBeInTheDocument();
+
+    // Switch to Create account
+    await user.click(screen.getByRole("tab", { name: /Create account/i }));
+    expect(screen.getByText(/Create a requester account/i)).toBeInTheDocument();
+
+    // Validation failures (short name, invalid email, password < 12 chars)
+    await user.type(screen.getByLabelText(/Full Name/i), "A");
+    await user.type(screen.getByLabelText(/Email Address/i), "invalid-email");
+    await user.type(screen.getByLabelText(/^Password$/i), "short");
+    await user.click(screen.getByRole("button", { name: /Create Account/i }));
+
+    expect(await screen.findByText(/Full name must be at least 2 characters/i)).toBeInTheDocument();
+    expect(screen.getByText(/Enter a valid email address/i)).toBeInTheDocument();
+    expect(screen.getByText(/Password must be at least 12 characters/i)).toBeInTheDocument();
+    expect(registerSpy).not.toHaveBeenCalled();
+
+    // API error (409)
+    await user.clear(screen.getByLabelText(/Full Name/i));
+    await user.type(screen.getByLabelText(/Full Name/i), "New Requester");
+    await user.clear(screen.getByLabelText(/Email Address/i));
+    await user.type(screen.getByLabelText(/Email Address/i), "new.requester@example.com");
+    await user.clear(screen.getByLabelText(/^Password$/i));
+    await user.type(screen.getByLabelText(/^Password$/i), "StrongRegPass123!");
+    await user.click(screen.getByRole("button", { name: /Create Account/i }));
+
+    expect(await screen.findByText(/An account with this email already exists/i)).toBeInTheDocument();
+    expect(registerSpy).toHaveBeenCalledTimes(1);
+    expect(registerSpy).toHaveBeenCalledWith({
+      email: "new.requester@example.com",
+      full_name: "New Requester",
+      password: "StrongRegPass123!",
+    });
+
+    // Successful registration -> shows success message & returns to Sign In without auto-login
+    await user.click(screen.getByRole("button", { name: /Create Account/i }));
+    expect(
+      await screen.findByText(/Account created successfully\. Please sign in with your credentials\./i)
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Sign in to Procurement Intelligence/i)).toBeInTheDocument();
+    expect(loginSpy).not.toHaveBeenCalled();
+  });
 });

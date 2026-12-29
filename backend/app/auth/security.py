@@ -146,6 +146,12 @@ class LoginRateLimiter:
             self._attempts.pop(key, None)
 
 
+class RegistrationRateLimiter(LoginRateLimiter):
+    """In-memory sliding-window limiter for public registration attempts."""
+
+    pass
+
+
 class PostgresLoginRateLimiter:
     """Shared multi-worker login rate limiter backed by PostgreSQL audit_logs."""
 
@@ -205,3 +211,5 @@ postgres_login_rate_limiter = PostgresLoginRateLimiter()
 
 
 login_rate_limiter = LoginRateLimiter()
+
+registration_rate_limiter = RegistrationRateLimiter()

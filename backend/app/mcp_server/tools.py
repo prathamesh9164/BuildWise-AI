@@ -16,8 +16,9 @@ from app.core.config import get_settings
 from app.database.session import SessionLocal
 from app.llm.provider import LLMConfigurationError, get_chat_model, validate_provider_config
 from app.mcp_server.errors import MCPToolError, map_exception_to_mcp_error
-from app.models.auth import WorkflowThread
+from app.models.auth import StagedQuotationDocument, WorkflowThread
 from app.models.procurement import ProcurementRequest
+from app.models.quotations import Quotation
 from app.models.users import User
 from app.mcp_server.schemas import (
     CheckProcurementPolicyInput,
@@ -103,6 +104,41 @@ class BuildWiseMCPToolset:
                 resource_id=str(pr.id),
             )
 
+    def _enforce_staged_docs_access(
+        self, session: Session, document_ids: list[str]
+    ) -> None:
+        if not document_ids:
+            return
+        principal = current_mcp_principal.get()
+        if principal is not None and principal.is_service_token:
+            raise MCPToolError(
+                "FORBIDDEN",
+                "Shared service tokens cannot bypass user-level authorization for staged quotation documents; use a per-user JWT.",
+            )
+        if principal is None or principal.user_id is None:
+            return
+        user = session.get(User, principal.user_id)
+        if user is None or not user.is_active:
+            raise MCPToolError("UNAUTHORIZED", "Authenticated MCP user is inactive.")
+        for doc_id in document_ids:
+            doc_row = session.scalar(
+                select(StagedQuotationDocument).where(
+                    StagedQuotationDocument.document_id == doc_id
+                )
+            )
+            if doc_row is None:
+                raise MCPToolError(
+                    "NOT_FOUND", f"Quotation document '{doc_id}' not found."
+                )
+            assert_owner_or_permission(
+                user=user,
+                owner_user_id=doc_row.owner_user_id,
+                read_all_permission="quotations:read_all",
+                db=session,
+                resource_type="staged_quotation_document",
+                resource_id=doc_id,
+            )
+
     def compare_vendor_quotes(self, payload: CompareVendorQuotesInput) -> dict[str, Any]:
         """Compare vendor quotations for a procurement request with safeguards."""
         try:
@@ -121,6 +157,17 @@ class BuildWiseMCPToolset:
         try:
             if payload.quotation_id is not None:
                 with self._db_session() as session:
+                    principal = current_mcp_principal.get()
+                    if principal is not None and principal.is_service_token:
+                        raise MCPToolError(
+                            "FORBIDDEN",
+                            "Shared service tokens cannot bypass user-level authorization for quotations; use a per-user JWT.",
+                        )
+                    quotation = session.get(Quotation, payload.quotation_id)
+                    if quotation is not None:
+                        self._enforce_pr_access(
+                            session, quotation.procurement_request_id
+                        )
                     return validate_specifications(payload, session=session).model_dump(
                         mode="json"
                     )
@@ -145,6 +192,19 @@ class BuildWiseMCPToolset:
         """Evaluate vendor historical performance and separate hard eligibility."""
         try:
             with self._db_session() as session:
+                self._enforce_pr_access(session, payload.procurement_request_id)
+                if payload.quotation_id is not None:
+                    principal = current_mcp_principal.get()
+                    if principal is not None and principal.is_service_token:
+                        raise MCPToolError(
+                            "FORBIDDEN",
+                            "Shared service tokens cannot bypass user-level authorization for quotations; use a per-user JWT.",
+                        )
+                    quotation = session.get(Quotation, payload.quotation_id)
+                    if quotation is not None:
+                        self._enforce_pr_access(
+                            session, quotation.procurement_request_id
+                        )
                 return evaluate_vendor(payload, session=session).model_dump(mode="json")
         except Exception as exc:  # noqa: BLE001
             raise map_exception_to_mcp_error(exc, "evaluate_vendor") from exc
@@ -207,6 +267,7 @@ class BuildWiseMCPToolset:
                         "Shared service tokens cannot run user-scoped procurement analysis; use a per-user JWT.",
                     )
                 self._enforce_pr_access(session, payload.procurement_request_id)
+                self._enforce_staged_docs_access(session, payload.quotation_document_ids)
                 if (
                     principal is not None
                     and principal.user_id is not None

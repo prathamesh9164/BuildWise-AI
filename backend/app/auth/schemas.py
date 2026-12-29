@@ -45,6 +45,12 @@ class UserCreateRequest(BaseModel):
     role: Literal["admin", "procurement_manager", "requester", "approver"] = "requester"
     department: str | None = None
 
+class PublicRegistrationRequest(BaseModel):
+    """Public self-registration; role is always assigned server-side."""
+
+    email: EmailStr
+    full_name: str = Field(min_length=2, max_length=150)
+    password: str = Field(min_length=12, max_length=256)
 
 class UserRoleUpdateRequest(BaseModel):
     """Admin-only role and active status update."""

@@ -171,24 +171,32 @@ async def upload_quotation_document(
     )
 
 
-def _authorize_staged_doc(
+def authorize_staged_doc(
     db: Session, document_id: str, current_user: User
-) -> StagedQuotationDocument | None:
+) -> StagedQuotationDocument:
+    """Fail-closed ownership/RBAC check for staged quotation documents."""
     doc_row = db.scalar(
         select(StagedQuotationDocument).where(
             StagedQuotationDocument.document_id == document_id
         )
     )
-    if doc_row is not None:
-        assert_owner_or_permission(
-            user=current_user,
-            owner_user_id=doc_row.owner_user_id,
-            read_all_permission="quotations:read_all",
-            db=db,
-            resource_type="staged_quotation_document",
-            resource_id=document_id,
+    if doc_row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Quotation document '{document_id}' not found.",
         )
+    assert_owner_or_permission(
+        user=current_user,
+        owner_user_id=doc_row.owner_user_id,
+        read_all_permission="quotations:read_all",
+        db=db,
+        resource_type="staged_quotation_document",
+        resource_id=document_id,
+    )
     return doc_row
+
+
+_authorize_staged_doc = authorize_staged_doc
 
 
 @router.post(
